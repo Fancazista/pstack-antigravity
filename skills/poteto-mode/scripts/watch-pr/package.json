@@ -1,0 +1,8 @@
+{
+  "name": "pstack-watch-pr",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "commander": "^12.1.0"
+  }
+}

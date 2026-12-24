@@ -1,0 +1,24 @@
+{
+  "name": "pstack",
+  "version": "0.15.51-agy.1",
+  "description": "Unofficial Google Antigravity port of pstack (cursor/plugins). Rigorous agent workflows, principles, and playbooks adapted natively for Antigravity.",
+  "author": {
+    "name": "Samuele Lucariello (port); Lauren Tan (original pstack)"
+  },
+  "homepage": "https://github.com/Fancazista/pstack-antigravity",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fancazista/pstack-antigravity"
+  },
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "keywords": [
+    "antigravity",
+    "pstack",
+    "poteto-mode",
+    "workflow",
+    "principles",
+    "subagents",
+    "unslop"
+  ]
+}

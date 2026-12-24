@@ -1,0 +1,47 @@
+name: Validate Plugin
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run pstack-antigravity validation gate
+        run: bun run scripts/validate.ts
+
+      - name: Install & test watch-pr
+        working-directory: skills/poteto-mode/scripts/watch-pr
+        run: |
+          bun install --frozen-lockfile || bun install
+          bun test
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install & test statechart
+        working-directory: skills/statechart/scripts
+        run: |
+          npm install --no-audit --no-fund
+          node --expose-gc --test test/*.test.ts
+
+      - name: Run agy plugin validate --strict (when available)
+        run: |
+          if command -v agy >/dev/null 2>&1; then
+            agy plugin validate . --strict
+          else
+            echo "agy CLI not installed on runner; skipping strict CLI validation."
+          fi

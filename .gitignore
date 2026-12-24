@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+*.log
+
+# Dependencies & local tooling
+node_modules/
+**/node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.agents/hooks/state/

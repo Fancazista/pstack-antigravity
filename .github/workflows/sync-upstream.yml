@@ -1,0 +1,55 @@
+name: Sync Upstream pstack
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Check upstream cursor/plugins pstack
+        id: check
+        run: |
+          bun run scripts/sync-upstream.ts --json --emit-report .upstream-sync-report.md > .upstream-delta.json
+          UP_TO_DATE=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(".upstream-delta.json","utf8")).upToDate)')
+          LATEST_SHA=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(".upstream-delta.json","utf8")).latestSha)')
+          SHORT_SHA="${LATEST_SHA:0:7}"
+          echo "up_to_date=${UP_TO_DATE}" >> "$GITHUB_OUTPUT"
+          echo "latest_sha=${LATEST_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Open sync PR when upstream moved
+        if: steps.check.outputs.up_to_date == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-${{ steps.check.outputs.short_sha }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          cp .upstream-sync-report.md UPSTREAM_SYNC_REPORT.md
+          rm -f .upstream-sync-report.md .upstream-delta.json
+          git add UPSTREAM_SYNC_REPORT.md
+          git commit -m "chore(sync): report upstream pstack@${{ steps.check.outputs.short_sha }}" || exit 0
+          git push --force-with-lease origin "$BRANCH"
+          if ! gh pr view "$BRANCH" >/dev/null 2>&1; then
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(sync): upstream pstack@${{ steps.check.outputs.short_sha }}" \
+              --body-file UPSTREAM_SYNC_REPORT.md
+          fi
