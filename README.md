@@ -16,14 +16,19 @@ fork it. improve it. make it yours. PRs are welcome!
 
 ## install
 
+in google antigravity (cli, ide, and app):
+
 ```bash
-/add-plugin pstack
+agy plugin install https://github.com/Fancazista/pstack-antigravity
 ```
 
-in claude code:
+run `agy plugin list` to confirm `pstack` is installed and enabled. if the ide or app does not show it yet, refresh plugins or restart it.
+
+or install from a local clone:
 
 ```bash
-# Register this directory in .agents/plugins.json or ~/.gemini/config/plugins/pstack-antigravity
+git clone https://github.com/Fancazista/pstack-antigravity
+agy plugin install ./pstack-antigravity
 ```
 
 to sync with upstream `cursor/plugins` `pstack`, run `bun run scripts/sync-upstream.ts` (or rely on the weekly `.github/workflows/sync-upstream.yml` PR).
