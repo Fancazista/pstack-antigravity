@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { loadUpstreamPin } from "./lib/config.ts";
-import { parseMarkdownFrontmatter } from "./lib/frontmatter.ts";
+import { parseMarkdownFrontmatter, type MarkdownDocMeta } from "./lib/frontmatter.ts";
 
 export interface ValidationFinding {
   readonly severity: "error" | "warn";
@@ -9,6 +9,7 @@ export interface ValidationFinding {
     | "frontmatter-invalid"
     | "dmi-missing"
     | "cursor-bleed"
+    | "local-path-leak"
     | "nested-backtick"
     | "double-escaped-quote"
     | "node-modules-present"
@@ -24,6 +25,7 @@ export interface ValidationReport {
   readonly skillsCount: number;
   readonly agentsCount: number;
   readonly dmiCount: number;
+  readonly requiredDmiCount: number;
   readonly rawDescChars: number;
   readonly budgetTokensEstimate: number;
   readonly findings: readonly ValidationFinding[];
@@ -56,10 +58,10 @@ const BLEED_PATTERNS: readonly { readonly name: string; readonly regex: RegExp }
   { name: "invalid prose model string", regex: /(?:pro|inherit|flash)\s*\(gemini-[^)]*effort=/ },
   { name: "alwaysApply frontmatter", regex: /`alwaysApply:\s*true`/ },
   { name: "cursor-team-kit dependency", regex: /\bcursor-team-kit\b/ },
-  { name: "local OS path", regex: /[Cc]:[\\/]Users[\\/]|AppData[\\/]Local/ },
 ];
 
-const NESTED_BACKTICK_RE = /`[^`\n]*`[^`\n]+`[^`\n]*`/;
+const LOCAL_PATH_RE = /[Cc]:[\\/]Users[\\/]|AppData[\\/]Local/;
+const TEXT_FILE_RE = /\.(?:md|sh|ts|json|yaml|yml)$/i;
 
 function isAllowlisted(relPath: string): boolean {
   return BLEED_ALLOWLIST_PREFIXES.some((prefix) =>
@@ -67,17 +69,55 @@ function isAllowlisted(relPath: string): boolean {
   );
 }
 
-function walkFiles(dir: string, out: string[] = []): string[] {
+interface WalkResult {
+  readonly files: string[];
+  readonly nodeModuleDirs: string[];
+}
+
+function walkFiles(dir: string, out: WalkResult = { files: [], nodeModuleDirs: [] }): WalkResult {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === ".git") continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
+      if (entry.name === "node_modules") {
+        out.nodeModuleDirs.push(full);
+        continue;
+      }
       walkFiles(full, out);
     } else if (entry.isFile()) {
-      out.push(full);
+      out.files.push(full);
     }
   }
   return out;
+}
+
+function checkSizeLimits(meta: MarkdownDocMeta, label: string, findings: ValidationFinding[]): void {
+  if (meta.bytes > MAX_FILE_BYTES) {
+    findings.push({
+      severity: "error",
+      rule: "size-limit",
+      file: meta.relPath,
+      message: `${label} exceeds ${MAX_FILE_BYTES} bytes (${meta.bytes} B)`,
+    });
+  }
+  if (meta.lines > MAX_FILE_LINES) {
+    findings.push({
+      severity: "error",
+      rule: "size-limit",
+      file: meta.relPath,
+      message: `${label} exceeds ${MAX_FILE_LINES} lines (${meta.lines} L)`,
+    });
+  }
+}
+
+function hasUnbalancedInlineBackticks(line: string): boolean {
+  // Strip escaped backticks and fenced markers already handled by caller.
+  const cleaned = line.replaceAll("\\`", "");
+  let count = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    if (cleaned[i] === "`") count += 1;
+  }
+  return count % 2 !== 0;
 }
 
 function runAgyValidate(repoRoot: string): ValidationFinding | null {
@@ -114,20 +154,17 @@ export async function runValidationGate(
 ): Promise<ValidationReport> {
   const findings: ValidationFinding[] = [];
   const pin = loadUpstreamPin(repoRoot);
-  const allFiles = walkFiles(repoRoot);
+  const { files: allFiles, nodeModuleDirs } = walkFiles(repoRoot);
 
-  // 1. Reject committed/present node_modules/
-  for (const abs of allFiles) {
-    const rel = relative(repoRoot, abs).replaceAll("\\", "/");
-    if (rel.startsWith("node_modules/") || rel.includes("/node_modules/")) {
-      findings.push({
-        severity: "error",
-        rule: "node-modules-present",
-        file: rel,
-        message: "node_modules directory must not be present in repo",
-      });
-      break;
-    }
+  // 1. Reject present node_modules/ directories without descending into them
+  for (const nmDir of nodeModuleDirs) {
+    const rel = relative(repoRoot, nmDir).replaceAll("\\", "/");
+    findings.push({
+      severity: "error",
+      rule: "node-modules-present",
+      file: rel,
+      message: "node_modules directory must not be present in repo",
+    });
   }
 
   // 2. Validate SKILL.md frontmatter, DMI preservation, size limits, and budget
@@ -151,36 +188,16 @@ export async function runValidationGate(
         if (meta.disableModelInvocation) dmiCount += 1;
         rawDescChars += meta.name.length + meta.description.length;
 
-        const rawText = readFileSync(sf, "utf8");
-        const fmBlock = /^---\r?\n([\s\S]*?)\r?\n---/.exec(rawText)?.[1] ?? "";
-        if (fmBlock.includes('\\"')) {
-          // Allow single-escaped \" inside double-quoted YAML strings, reject \\\"
-          if (fmBlock.includes('\\\\\\"') || fmBlock.includes('\\"\\"')) {
-            findings.push({
-              severity: "error",
-              rule: "double-escaped-quote",
-              file: rel,
-              message: "Double-escaped quote sequence found in YAML frontmatter",
-            });
-          }
+        if (meta.description.includes('\\"')) {
+          findings.push({
+            severity: "error",
+            rule: "double-escaped-quote",
+            file: rel,
+            message: "Literal escaped quote found in parsed YAML description",
+          });
         }
 
-        if (meta.bytes > MAX_FILE_BYTES) {
-          findings.push({
-            severity: "error",
-            rule: "size-limit",
-            file: rel,
-            message: `SKILL.md exceeds ${MAX_FILE_BYTES} bytes (${meta.bytes} B)`,
-          });
-        }
-        if (meta.lines > MAX_FILE_LINES) {
-          findings.push({
-            severity: "error",
-            rule: "size-limit",
-            file: rel,
-            message: `SKILL.md exceeds ${MAX_FILE_LINES} lines (${meta.lines} L)`,
-          });
-        }
+        checkSizeLimits(meta, "SKILL.md", findings);
       } catch (err) {
         findings.push({
           severity: "error",
@@ -193,8 +210,7 @@ export async function runValidationGate(
   }
 
   for (const requiredDmi of pin.preserveDisableModelInvocation) {
-    const present = skillNamesSeen.get(requiredDmi);
-    if (present !== true) {
+    if (skillNamesSeen.get(requiredDmi) !== true) {
       findings.push({
         severity: "error",
         rule: "dmi-missing",
@@ -204,7 +220,7 @@ export async function runValidationGate(
     }
   }
 
-  // 3. Validate agents/*.md frontmatter
+  // 3. Validate agents/*.md frontmatter and size limits
   const agentsDir = join(repoRoot, "agents");
   let agentsCount = 0;
   if (existsSync(agentsDir)) {
@@ -216,6 +232,7 @@ export async function runValidationGate(
       try {
         const meta = parseMarkdownFrontmatter(af, repoRoot);
         rawDescChars += meta.name.length + meta.description.length;
+        checkSizeLimits(meta, "agent file", findings);
       } catch (err) {
         findings.push({
           severity: "error",
@@ -238,56 +255,61 @@ export async function runValidationGate(
     });
   }
 
-  // 4. Scan markdown/shell files for leftover Cursor bleed & broken inline code spans
+  // 4. Scan text files: unconditional local-path check + allowlisted bleed/backtick checks
   for (const abs of allFiles) {
     const rel = relative(repoRoot, abs).replaceAll("\\", "/");
-    if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) continue;
-    if (!/\.(?:md|sh|ts|json|yaml|yml)$/i.test(rel)) continue;
-    if (isAllowlisted(rel)) continue;
+    if (!TEXT_FILE_RE.test(rel)) continue;
     if (statSync(abs).size > 200_000) continue;
 
     const text = readFileSync(abs, "utf8");
     const lines = text.split(/\r?\n/);
+    const skipBleed = isAllowlisted(rel);
+    const checkBackticks = rel.endsWith(".md") && !skipBleed;
     let inFence = false;
+
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
+
+      // Unconditional local OS path check (except this file's own regex literal)
+      if (rel !== "scripts/validate.ts" && LOCAL_PATH_RE.test(line)) {
+        findings.push({
+          severity: "error",
+          rule: "local-path-leak",
+          file: `${rel}:${i + 1}`,
+          message: `Found local OS path: ${line.trim().slice(0, 120)}`,
+        });
+      }
+
       if (/^\s*```/.test(line)) {
         inFence = !inFence;
         continue;
       }
-      for (const pat of BLEED_PATTERNS) {
-        if (pat.regex.test(line)) {
-          findings.push({
-            severity: "error",
-            rule: "cursor-bleed",
-            file: `${rel}:${i + 1}`,
-            message: `Found ${pat.name}: ${line.trim().slice(0, 120)}`,
-          });
+
+      if (!skipBleed) {
+        for (const pat of BLEED_PATTERNS) {
+          if (pat.regex.test(line)) {
+            findings.push({
+              severity: "error",
+              rule: "cursor-bleed",
+              file: `${rel}:${i + 1}`,
+              message: `Found ${pat.name}: ${line.trim().slice(0, 120)}`,
+            });
+          }
         }
       }
-      if (!inFence && rel.endsWith(".md") && line.includes("`Antigravity local `")) {
+
+      if (checkBackticks && !inFence && hasUnbalancedInlineBackticks(line)) {
         findings.push({
           severity: "error",
           rule: "nested-backtick",
           file: `${rel}:${i + 1}`,
-          message: `Broken nested backtick span: ${line.trim().slice(0, 120)}`,
+          message: `Unbalanced inline backtick span: ${line.trim().slice(0, 120)}`,
         });
-      }
-      if (!inFence && rel === "skills/make-bot-ui/SKILL.md" && NESTED_BACKTICK_RE.test(line)) {
-        const backtickCount = (line.match(/`/g) ?? []).length;
-        if (backtickCount % 2 !== 0) {
-          findings.push({
-            severity: "error",
-            rule: "nested-backtick",
-            file: `${rel}:${i + 1}`,
-            message: `Unbalanced backticks: ${line.trim().slice(0, 120)}`,
-          });
-        }
       }
     }
   }
 
-  // 5. Optional agy plugin validate --strict
+  // 5. Run agy plugin validate --strict when CLI is available
   if (!opts.skipAgy) {
     const agyFinding = runAgyValidate(repoRoot);
     if (agyFinding) findings.push(agyFinding);
@@ -299,6 +321,7 @@ export async function runValidationGate(
     skillsCount,
     agentsCount,
     dmiCount,
+    requiredDmiCount: pin.preserveDisableModelInvocation.length,
     rawDescChars,
     budgetTokensEstimate,
     findings,
@@ -315,7 +338,7 @@ if (import.meta.main) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     console.log(
-      `[validate] skills=${report.skillsCount} agents=${report.agentsCount} dmi=${report.dmiCount}/59 estTokens=${report.budgetTokensEstimate}/20000`
+      `[validate] skills=${report.skillsCount} agents=${report.agentsCount} dmi=${report.dmiCount}/${report.requiredDmiCount} estTokens=${report.budgetTokensEstimate}/${MAX_BUDGET_TOKENS}`
     );
     for (const f of report.findings) {
       console.log(`  [${f.severity.toUpperCase()}] ${f.rule} ${f.file}: ${f.message}`);
