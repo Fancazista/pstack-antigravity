@@ -78,7 +78,7 @@ type ChildResult = {
 };
 
 const resolveExec = (file: string, args: string[]): [string, string[]] =>
-  process.platform === "win32" && /\.(?:ts|js|mjs|cjs)$/i.test(file)
+  /\.(?:ts|js|mjs|cjs)$/i.test(file)
     ? [process.execPath, [file, ...args]]
     : [file, args];
 
