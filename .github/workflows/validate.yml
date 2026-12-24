@@ -6,9 +6,14 @@ on:
     branches:
       - main
 
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,8 +37,11 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install & test statechart
+      - name: Install statechart test deps
         working-directory: skills/statechart/scripts
-        run: |
-          npm install --no-audit --no-fund
-          node --expose-gc --test test/*.test.ts
+        run: npm install --no-audit --no-fund
+
+      - name: Test statechart
+        working-directory: skills/statechart/scripts
+        timeout-minutes: 5
+        run: node --disable-warning=ExperimentalWarning --expose-gc --test --test-reporter=tap --test-timeout=60000 test/*.test.ts
