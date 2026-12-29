@@ -83,3 +83,21 @@ Use these in shared skills/agents so the plugin works on every plan without fail
 | Remote GPU/TPU benchmarks | Google Colab CLI (`google-colab-cli`) | Local CPU benchmarks |
 | Event-driven external bots/webhooks | Antigravity Sidecars + `agentapi` / `antigravity-sdk-python` | Periodic checks use `/schedule` |
 | PR checks & review triage | `gh` CLI / GitHub MCP + Gemini Code Assist | — |
+
+## 5. Fix `poteto-agent` eviction under the context budget
+
+When `invoke_subagent` rejects `TypeName: "poteto-agent"`, it returns this error.
+
+```text
+subagent "poteto-agent" not found or not allowed to be invoked
+```
+
+Antigravity enforces a shared 20,000-token customization budget across active skills, subagents, workflows, and MCP tools. When global plugins and workspace skills in `.agents/skills/` exceed that limit, Antigravity removes `poteto-agent` from the active `<subagents>` list and rejects calls to it.
+
+Follow these steps to restore `poteto-agent`.
+
+1. Check the excluded subagents list in the session context before you change `pstack-models.md`, `Model`, or `Workspace`.
+2. Disable unused plugins with `agy plugin disable <plugin>` or in the **Plugins Manager** UI. Antigravity saves that choice in `~/.gemini/config/config.json`, so plugin updates keep it.
+3. Start a new session in the affected workspace and run one `invoke_subagent` call with `TypeName: "poteto-agent"` to confirm it loads.
+
+While `poteto-agent` stays excluded, run delegates with `TypeName: "self"`. Put `Read <path>/worker.md before anything else.` and the absolute path to `skills/poteto-mode/SKILL.md` in the prompt.
